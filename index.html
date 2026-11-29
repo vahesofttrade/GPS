@@ -249,6 +249,8 @@
   img,canvas,svg{max-width:100%}
   .disc-bar select{background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:13px;padding:8px 10px}
   .main{position:relative}
+  #hzPanel.hz-collapsed > :not(:first-child){display:none}
+  #hzPanel.hz-collapsed{max-height:none;overflow:visible}
   .modal .rep{display:block;overflow-x:auto;max-width:100%}
   .fm-row label input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
   /* планшеты и узкие ноутбуки: вкладки — одна строка с прокруткой, а не вылезают за экран */
@@ -279,7 +281,7 @@
     #trafficBtn,#hzOpenBtn,#playerOpenBtn{font-size:12px;padding:8px 10px}
     .refresh-note{top:104px !important}
     .player-setup{top:106px;max-height:calc(100dvh - 130px);max-height:calc(var(--vh,1vh)*100 - 130px)}
-    #hzPanel{width:auto}
+    #hzPanel{width:auto;max-height:44dvh;max-height:calc(var(--vh,1vh)*44);overflow-y:auto}
     .player-bar{bottom:calc(8px + env(safe-area-inset-bottom,0px))}
     .detail{bottom:calc(8px + env(safe-area-inset-bottom,0px))}
     /* панели фильтров */
@@ -484,7 +486,7 @@
       <div class="player-setup" id="hzPanel">
         <div style="display:flex;align-items:center;justify-content:space-between">
           <b style="font-size:14px">🏠 Зона дома</b>
-          <button class="player-close" id="hzClose">✕</button>
+          <span style="display:flex;gap:6px"><button class="player-close" id="hzCollapse" title="Свернуть, чтобы видеть карту">▾</button><button class="player-close" id="hzClose">✕</button></span>
         </div>
         <div class="fm-row" style="margin:8px 0"><label>Машина</label><select id="hzCar"></select></div>
         <div class="fm-row" style="margin:8px 0"><label>Дата трека для таймера</label><input type="date" id="hzDate"></div>
@@ -1208,7 +1210,8 @@
         <div class="fm-row" style="flex:1"><label>Рабочее время с</label><input type="time" id="smsWFrom" value="09:00"></div>
         <div class="fm-row" style="flex:1"><label>до</label><input type="time" id="smsWTo" value="18:00"></div>
       </div>
-      <div class="fm-row"><label><input type="checkbox" id="smsWeekdays" checked> Только по будням (пн–пт)</label></div>
+      <div class="fm-row"><label><input type="checkbox" id="smsSat" checked> Суббота — рабочий день</label></div>
+      <div class="fm-row"><label><input type="checkbox" id="smsSun"> Воскресенье — рабочий день</label></div>
       <div style="height:1px;background:var(--line);margin:10px 0"></div>
       <div class="fm-row"><label>Номера руководителя (через запятую, в формате +374…)</label><input type="text" id="smsPhones" placeholder="+37499123456, +37477123456"></div>
       <button class="btn" id="smsSave">Сохранить</button>
@@ -1388,11 +1391,15 @@ async function fetchUnits(){
   }));
 }
 
+/* Весь учёт времени ведём по Еревану (UTC+4, без перехода на летнее время) независимо от часового пояса телефона/компьютера */
+const TZ_OFF = 4*3600;
+const TZ_NAME = 'Asia/Yerevan';
+function yerDate(ts){ return new Date((ts + TZ_OFF)*1000); }               // читать через getUTC*
+function yerTodayStr(){ return yerDate(Math.floor(Date.now()/1000)).toISOString().slice(0,10); }
+function yerNowMin(){ const d = yerDate(Math.floor(Date.now()/1000)); return d.getUTCHours()*60 + d.getUTCMinutes(); }
+function dayStartTs(dayStr){ const [y,m,d] = dayStr.split('-').map(Number); return Date.UTC(y, m-1, d)/1000 - TZ_OFF; }
 async function fetchTrack(unitId, dayStr){
-  let d0;
-  if(dayStr){ const [y,m,dd] = dayStr.split('-').map(Number); d0 = new Date(y, m-1, dd, 0,0,0); }
-  else d0 = new Date(new Date().setHours(0,0,0,0));
-  const t0 = Math.floor(d0.getTime()/1000);
+  const t0 = dayStartTs(dayStr || yerTodayStr());
   const t1 = Math.min(Math.floor(Date.now()/1000), t0 + 86400 - 1);
   const r = await wcall('messages/load_interval', {
     itemId: unitId, timeFrom: t0, timeTo: t1,
@@ -1837,7 +1844,7 @@ async function refresh(){
     drawUnits();
     drawList();
     checkHomeLive();
-    $('refreshNote').textContent = 'обновлено ' + new Date().toLocaleTimeString().slice(0,5);
+    $('refreshNote').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU', { timeZone:TZ_NAME }).slice(0,5);
   } catch(e){
     $('refreshNote').textContent = '⚠ ' + e.message;
     if(String(e.message).includes('код 1')){ stopApp(); }
@@ -1877,11 +1884,11 @@ const SET = { workFrom:'09:00', workTo:'18:00', start:'09:30', end:'17:00', minK
 const dayCache = {};           // 'YYYY-MM-DD' -> rows
 let lastRows = null, lastDate = null, dRunning = false;
 
-function hm(ts){ const d = new Date(ts*1000); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+function hm(ts){ const d = yerDate(ts); return String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0'); }
 function durTxt(sec){ return Math.floor(sec/3600)+'ч '+Math.floor(sec%3600/60)+'м'; }
 function fuelUnit(carId){ return (cars[carId] && cars[carId].fuel === 'электро') ? 'кВт·ч' : 'л'; }
 function timeToMin(t){ const [h,m] = t.split(':').map(Number); return h*60+m; }
-function tsToMin(ts){ const d = new Date(ts*1000); return d.getHours()*60+d.getMinutes(); }
+function tsToMin(ts){ const d = yerDate(ts); return d.getUTCHours()*60+d.getUTCMinutes(); }
 
 function analyzeDay(pts, s){
   if(!pts || pts.length < 2) return { noData:true, km:0, moveSec:0, stops:[], vios:[{t:'нет данных с трекера', hard:true}] };
@@ -2261,7 +2268,7 @@ function showSetup(el){
 /* ---- сбор километража из Wialon в базу ---- */
 function ymdLocal(ts){ const d = new Date(ts*1000); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function fmtLocal(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
-function todayLocal(){ return fmtLocal(new Date()); }
+function todayLocal(){ return yerTodayStr(); }
 function addDays(s, n){ const d = new Date(s+'T00:00:00'); d.setDate(d.getDate()+n); return fmtLocal(d); }
 
 async function collectKm(progEl, daysBack){
@@ -2284,8 +2291,8 @@ async function collectKm(progEl, daysBack){
     while(j < missing.length){
       const chunk = [missing[j]]; j++;
       while(j < missing.length && missing[j] === addDays(chunk[chunk.length-1],1) && chunk.length < 7){ chunk.push(missing[j]); j++; }
-      const t0 = Math.floor(new Date(chunk[0]+'T00:00:00').getTime()/1000);
-      const t1 = Math.floor(new Date(chunk[chunk.length-1]+'T00:00:00').getTime()/1000) + 86399;
+      const t0 = dayStartTs(chunk[0]);
+      const t1 = dayStartTs(chunk[chunk.length-1]) + 86399;
       let pts = [];
       try {
         const r = await wcall('messages/load_interval', { itemId:u.id, timeFrom:t0, timeTo:t1, flags:1, flagsMask:65281, loadCount:4294967295 });
@@ -2471,12 +2478,13 @@ async function openSmsSettings(){
     $('smsHomeOn').checked = st.home_enabled !== false;
     $('smsWFrom').value = st.work_from || '09:00';
     $('smsWTo').value = st.work_to || '18:00';
-    $('smsWeekdays').checked = st.work_weekdays !== false;
+    $('smsSat').checked = st.work_sat !== false;
+    $('smsSun').checked = st.work_sun === true;
     SET.workFrom = $('smsWFrom').value; SET.workTo = $('smsWTo').value;
     const log = await db('GET', 'speed_alerts?select=*&order=alert_time.desc&limit=20');
     $('smsLog').innerHTML = log.length ? log.map(a =>
       '<div style="padding:4px 0;border-bottom:1px solid var(--line)"><b>' + a.name + '</b> · ' + (a.speed == null ? '🏠 заехал в зону дома' : a.speed + ' км/ч (лимит ' + a.spd_limit + ')') + ' · ' +
-      new Date(a.alert_time).toLocaleString('ru-RU') +
+      new Date(a.alert_time).toLocaleString('ru-RU', { timeZone:TZ_NAME }) +
       (a.result ? '<div style="color:' + (/ОШИБКА|нет телефона|не назначен/.test(a.result) ? 'var(--red)' : 'var(--mut)') + '">' + a.result + '</div>' : '') + '</div>').join('')
       : '<div style="color:var(--mut)">пока ничего не отправлялось</div>';
   } catch(e){
@@ -2491,7 +2499,7 @@ $('smsSave').onclick = async () => {
       spd_limit: Math.max(10, +$('smsLimit').value || 90), tolerance: Math.max(0, +$('smsTol').value || 0),
       cooldown_min: Math.max(1, +$('smsCool').value || 30), phones: $('smsPhones').value.trim(),
       notify_driver: $('smsToDriver').checked, notify_manager: $('smsToMgr').checked,
-      home_enabled: $('smsHomeOn').checked, work_from: $('smsWFrom').value || '09:00', work_to: $('smsWTo').value || '18:00', work_weekdays: $('smsWeekdays').checked }], 'resolution=merge-duplicates');
+      home_enabled: $('smsHomeOn').checked, work_from: $('smsWFrom').value || '09:00', work_to: $('smsWTo').value || '18:00', work_sat: $('smsSat').checked, work_sun: $('smsSun').checked }], 'resolution=merge-duplicates');
     SET.workFrom = $('smsWFrom').value || '09:00'; SET.workTo = $('smsWTo').value || '18:00';
     $('smsMsg').textContent = '✓ Сохранено';
   } catch(e){ $('smsMsg').textContent = 'Ошибка: ' + e.message; }
@@ -3219,7 +3227,7 @@ function printFuelPdf(from, to, summary, detail){
     '</style></head><body>' +
     '<button class="noprint" style="padding:9px 22px;font-size:14px;margin-bottom:14px" onclick="window.print()">🖨 Печать / сохранить в PDF</button>' +
     '<h1>⛽ Подробный отчёт по топливу</h1>' +
-    '<div class="sub">Период: ' + from + ' — ' + to + ' · сформировано ' + new Date().toLocaleString('ru-RU') + '</div>' +
+    '<div class="sub">Период: ' + from + ' — ' + to + ' · сформировано ' + new Date().toLocaleString('ru-RU', { timeZone:TZ_NAME }) + '</div>' +
     '<h2>Сводка по машинам</h2>' +
     '<table><thead><tr>' + th(sumHead) + '</tr></thead><tbody>' + sumRows.map(r => td(r,[3,4,5,6,7,8])).join('') + '</tbody>' +
     '<tfoot>' + td(sumFootRow,[3,4,5,6]) + '</tfoot></table>' +
@@ -3799,10 +3807,9 @@ function tickClock(){
   const el = $('sysClock');
   if(!el) return;
   const d = new Date();
-  const off = -d.getTimezoneOffset() / 60;
-  el.textContent = '🕐 ' + d.toLocaleTimeString('ru-RU') + ' · ' +
-    d.toLocaleDateString('ru-RU', { day:'2-digit', month:'2-digit', year:'numeric' }) +
-    ' · UTC' + (off >= 0 ? '+' : '') + off;
+  el.textContent = '🕐 ' + d.toLocaleTimeString('ru-RU', { timeZone:TZ_NAME }) + ' · ' +
+    d.toLocaleDateString('ru-RU', { timeZone:TZ_NAME, day:'2-digit', month:'2-digit', year:'numeric' }) +
+    ' · Ереван (UTC+4)';
 }
 tickClock();
 setInterval(tickClock, 1000);
@@ -3960,7 +3967,7 @@ async function dashReport(){
     grid.innerHTML = html;
     hookDash();
     dashHome();
-    $('dashProg').textContent = 'обновлено ' + new Date().toLocaleTimeString().slice(0,5);
+    $('dashProg').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU', { timeZone:TZ_NAME }).slice(0,5);
   } catch(e){
     grid.innerHTML = html;
     hookDash();
@@ -3976,7 +3983,7 @@ async function dashHome(force){
     await syncWorkHours();
     const today = todayLocal();
     const from = timeToMin(SET.workFrom), to = timeToMin(SET.workTo);
-    const nowMin = new Date().getHours()*60 + new Date().getMinutes();
+    const nowMin = yerNowMin();
     const list = units.filter(u => cars[u.id] && cars[u.id].home_lat != null && !cars[u.id].hidden);
     if(!list.length){ box.textContent = 'Ни у одной машины не задан дом (Карта → 🏠 Зона дома).'; return; }
     const found = []; let idx = 0, failed = 0;
@@ -4141,7 +4148,7 @@ function printTable(opts){
     '</style></head><body>' +
     '<button class="noprint" style="padding:9px 22px;font-size:14px;margin-bottom:14px" onclick="window.print()">🖨 Печать / сохранить в PDF</button>' +
     '<h1>' + opts.title + '</h1>' +
-    '<div class="sub">' + (opts.selectedOnly ? 'Выбранные записи · ' : '') + 'сформировано ' + new Date().toLocaleString('ru-RU') + '</div>' +
+    '<div class="sub">' + (opts.selectedOnly ? 'Выбранные записи · ' : '') + 'сформировано ' + new Date().toLocaleString('ru-RU', { timeZone:TZ_NAME }) + '</div>' +
     '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>' +
     (opts.footer ? '<div class="foot">' + opts.footer + '</div>' : '') +
     '</body></html>');
@@ -4546,7 +4553,7 @@ function openFuelEditModal(raw){
 }
 
 /* ================= РЯДОМ (проксимити машин, зоны, дом) ================= */
-function fullDT(ts){ return new Date(ts*1000).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }); }
+function fullDT(ts){ return new Date(ts*1000).toLocaleString('ru-RU', { timeZone:TZ_NAME, day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }); }
 function showOnMainMap(lat, lon){
   showTab('map');
   setTimeout(() => { if(map){ map.invalidateSize(); map.setView([lat, lon], 16); } }, 150);
@@ -4726,7 +4733,14 @@ function hzDraw(fit){
   if(!hzCenter){ $('hzPicked').textContent = ''; return; }
   hzCircle = L.circle([hzCenter.lat, hzCenter.lon], { radius: hzRadius(), color:'#e0546b', weight:2, fillColor:'#e0546b', fillOpacity:.15 }).addTo(map);
   $('hzPicked').textContent = '📍 ' + hzCenter.lat.toFixed(5) + ', ' + hzCenter.lon.toFixed(5) + ' · радиус ' + hzRadius() + ' м';
-  if(fit) map.fitBounds(hzCircle.getBounds(), { maxZoom:17, padding:[40,40] });
+  if(fit){
+    map.invalidateSize();
+    const phone = window.innerWidth <= 760;
+    const ph = $('hzPanel').style.display !== 'none' ? $('hzPanel').getBoundingClientRect().bottom : 0;
+    map.fitBounds(hzCircle.getBounds(), phone
+      ? { maxZoom:17, paddingTopLeft:[20, Math.max(40, ph - $('map').getBoundingClientRect().top + 10)], paddingBottomRight:[20, (() => { const d = document.querySelector('.detail'); return d && d.offsetHeight ? Math.min(d.offsetHeight + 20, window.innerHeight * 0.4) : 40; })()] }
+      : { maxZoom:17, paddingTopLeft:[40,40], paddingBottomRight:[($('hzPanel').offsetWidth||310) + 40, 40] });
+  }
 }
 function hzLoadSaved(){
   const id = +$('hzCar').value, c = cars[id] || {};
@@ -4744,10 +4758,12 @@ $('hzOpenBtn').onclick = async () => {
   $('hzDate').value = $('hzDate').value || t;
   if(!$('hzTo').value) $('hzTo').value = t;
   if(!$('hzFrom').value){ const d = new Date(); d.setDate(d.getDate()-6); $('hzFrom').value = fmtLocal(d); }
-  $('hzPanel').style.display = 'block';
+  $('hzPanel').style.display = 'block'; hzSetCollapsed(false);
   hzLoadSaved();
 };
 $('hzCar').onchange = hzLoadSaved;
+function hzSetCollapsed(on){ $('hzPanel').classList.toggle('hz-collapsed', on); $('hzCollapse').textContent = on ? '▴' : '▾'; }
+$('hzCollapse').onclick = () => hzSetCollapsed(!$('hzPanel').classList.contains('hz-collapsed'));
 $('hzClose').onclick = () => {
   $('hzPanel').style.display = 'none'; hzPickOn = false;
   if(hzCircle){ map.removeLayer(hzCircle); hzCircle = null; }
@@ -4755,13 +4771,14 @@ $('hzClose').onclick = () => {
 $('hzRadius').oninput = () => hzDraw();
 function hzMapClick(e){
   if(!hzPickOn) return;
-  hzPickOn = false; $('hzPick').textContent = '🖱 Клик по карте';
+  hzPickOn = false; $('hzPick').textContent = '🖱 Клик по карте'; hzSetCollapsed(false);
   hzCenter = { lat:e.latlng.lat, lon:e.latlng.lng };
   hzDraw();
 }
 $('hzPick').onclick = () => {
   hzPickOn = !hzPickOn;
   $('hzPick').textContent = hzPickOn ? '👆 Кликни на карте…' : '🖱 Клик по карте';
+  if(hzPickOn && window.innerWidth <= 760) hzSetCollapsed(true);
 };
 $('hzLoad').onclick = async () => {
   const id = +$('hzCar').value, date = $('hzDate').value;
@@ -4960,7 +4977,7 @@ let homeNotifiedToday = new Set(); // ключ carId+date
 function checkHomeLive(){
   if(!$('pxHomeLive') || !$('pxHomeLive').checked) return;
   const today = todayLocal();
-  const mins = new Date().getHours()*60 + new Date().getMinutes();
+  const mins = yerNowMin();
   if(mins < timeToMin(SET.workFrom) || mins > timeToMin(SET.workTo)) return;
   units.forEach(u => {
     if(!u.pos) return;
@@ -5057,7 +5074,7 @@ $('pxDayBtn').onclick = async () => {
     }
     pxDayTracks = tracks; pxDayTracksDate = date;
     const [y,m,dd] = date.split('-').map(Number);
-    const dayStart = Math.floor(new Date(y, m-1, dd, 0,0,0).getTime()/1000);
+    const dayStart = dayStartTs(date);
     const dayEnd = Math.min(Math.floor(Date.now()/1000), dayStart + 86400 - 1);
     const stepSec = intervalMin * 60;
     const events = [];
@@ -5408,7 +5425,7 @@ $('tkCreateBtn').onclick = async () => {
     await loadTank();
   } catch(e){ alert(e.message); }
 };
-function nowTime(){ const d = new Date(); return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0'); }
+function nowTime(){ const m = yerNowMin(); return String(Math.floor(m/60)).padStart(2,'0') + ':' + String(m%60).padStart(2,'0'); }
 $('tkAddDeliveryBtn').onclick = () => { hideAllTankForms(); $('tkDDate').value = todayLocal(); $('tkDTime').value = nowTime(); $('tkDVolume').value=''; $('tkDCost').value=''; $('tkDNote').value=''; $('tkDeliveryForm').style.display = 'block'; };
 $('tkAddIssueBtn').onclick = () => {
   hideAllTankForms();
