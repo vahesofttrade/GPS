@@ -31,6 +31,26 @@ export async function sendAll(phones, text){
         });
         if(!r.ok) throw new Error('TextBee ' + r.status + ': ' + (await r.text()).slice(0,200));
         results.push(to + ': ok');
+      } else if(provider === 'nikita'){
+        /* Nikita Mobile (WINGS Broker API): Basic-авторизация, номер без плюса, отправитель из NIKITA_ORIGINATOR */
+        const login = process.env.NIKITA_LOGIN, pass = process.env.NIKITA_PASSWORD;
+        if(!login || !pass) throw new Error('нет NIKITA_LOGIN / NIKITA_PASSWORD');
+        const sms = { originator: process.env.NIKITA_ORIGINATOR || 'SOFT TRADE', content: { text } };
+        if(process.env.NIKITA_TRANSLIT) sms.translit = process.env.NIKITA_TRANSLIT;
+        const payload = { messages: [{
+          recipient: String(to).replace(/\D/g, ''),
+          priority: process.env.NIKITA_PRIORITY || '2',
+          sms,
+          'message-id': ('tp' + Date.now() + Math.floor(Math.random()*1000)).slice(0, 100)
+        }] };
+        const r = await fetch(process.env.NIKITA_URL || 'https://smssend.nikita.am/broker-api/send', {
+          method:'POST',
+          headers:{ 'Content-Type':'application/json; charset=utf-8', Authorization:'Basic ' + Buffer.from(login + ':' + pass).toString('base64') },
+          body: JSON.stringify(payload)
+        });
+        const rt = await r.text();
+        if(!r.ok) throw new Error('Nikita ' + r.status + ': ' + rt.slice(0,200));
+        results.push(to + ': ok');
       } else if(provider === 'webhook'){
         /* универсальный шлюз местного оператора: POST JSON {to, text} на SMS_WEBHOOK_URL.
            Шаблон тела можно поменять через SMS_WEBHOOK_BODY, где {to} и {text} подставятся. */
