@@ -1059,6 +1059,7 @@
     <div class="gbody" style="padding:16px;overflow:auto">
       <div id="asgSetup" style="display:none;padding:10px 0;color:#8a6100;font-size:12.5px"></div>
 
+      <div id="asgFiredBanner" style="display:none;background:#fdecec;border:1px solid #f0b8b8;color:#8f1f14;border-radius:10px;padding:10px 12px;font-size:13px;margin-bottom:12px"></div>
       <div style="font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">🚗 Сейчас за рулём</div>
       <table class="rep" id="asgCurTable" style="max-width:760px">
         <thead><tr><th>Машина</th><th>Водитель</th><th>С даты</th><th>Телефон</th></tr></thead>
@@ -1086,8 +1087,8 @@
       <div style="height:1px;background:var(--line);margin:24px 0"></div>
 
       <div style="font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">👤 Справочник водителей</div>
-      <table class="rep" id="asgDriversTable" style="max-width:520px">
-        <thead><tr><th>Имя</th><th>Телефон</th><th></th></tr></thead>
+      <table class="rep" id="asgDriversTable" style="max-width:760px">
+        <thead><tr><th>Имя</th><th>Телефон</th><th>Статус</th><th></th></tr></thead>
         <tbody id="asgDriversBody"></tbody>
       </table>
     </div>
@@ -1100,6 +1101,9 @@
       <h2 id="asgDriverTitle">👤 Водитель</h2>
       <div class="fm-row"><label>Имя</label><input type="text" id="asgDriverName" placeholder="Иванов Иван"></div>
       <div class="fm-row"><label>Телефон</label><input type="text" id="asgDriverPhone" placeholder="+374…"></div>
+      <div class="fm-row"><label>Статус</label><select id="asgDriverStatus"><option value="работает">Работает</option><option value="уволен">Уволен</option></select></div>
+      <div class="fm-row"><label>Дата увольнения</label><input type="date" id="asgDriverFired"></div>
+      <div class="fm-row"><label>ID в HR-системе (если есть)</label><input type="text" id="asgDriverHr"></div>
       <div class="fm-row"><label>Примечание</label><input type="text" id="asgDriverNote"></div>
       <button class="btn" id="asgDriverSave">Сохранить</button>
     </div>
@@ -1212,6 +1216,11 @@
       </div>
       <div class="fm-row"><label><input type="checkbox" id="smsSat" checked> Суббота — рабочий день</label></div>
       <div class="fm-row"><label><input type="checkbox" id="smsSun"> Воскресенье — рабочий день</label></div>
+      <div style="height:1px;background:var(--line);margin:10px 0"></div>
+      <div style="height:1px;background:var(--line);margin:10px 0"></div>
+      <div class="fm-row"><label><input type="checkbox" id="smsOilOn"> 🛢 SMS-напоминания о замене масла (каждый день в 09:00)</label></div>
+      <div class="fm-row"><label>Напоминать за сколько км до замены</label><input type="number" id="smsOilKm" min="100" step="100" value="1000"></div>
+      <div style="font-size:11.5px;color:var(--mut);margin:-4px 0 8px">Водителю — про его машину, руководителю — сводка. «Скоро» отправляется один раз за цикл, «просрочено» — раз в 7 дней, пока не отмечена замена.</div>
       <div style="height:1px;background:var(--line);margin:10px 0"></div>
       <div class="fm-row"><label>Номера руководителя (через запятую, в формате +374…)</label><input type="text" id="smsPhones" placeholder="+37499123456, +37477123456"></div>
       <button class="btn" id="smsSave">Сохранить</button>
@@ -2480,10 +2489,16 @@ async function openSmsSettings(){
     $('smsWTo').value = st.work_to || '18:00';
     $('smsSat').checked = st.work_sat !== false;
     $('smsSun').checked = st.work_sun === true;
+    $('smsOilOn').checked = st.oil_enabled === true;
+    $('smsOilKm').value = st.oil_remind_km || 1000;
     SET.workFrom = $('smsWFrom').value; SET.workTo = $('smsWTo').value;
-    const log = await db('GET', 'speed_alerts?select=*&order=alert_time.desc&limit=20');
+    let oilLog = [];
+    try { oilLog = await db('GET', 'oil_alerts?select=*&order=sent_at.desc&limit=10'); } catch(e){}
+    const log = (await db('GET', 'speed_alerts?select=*&order=alert_time.desc&limit=20'))
+      .concat(oilLog.map(o => ({ name:o.name, oil:o, alert_time:o.sent_at, result:o.result })))
+      .sort((a,b) => String(b.alert_time).localeCompare(String(a.alert_time))).slice(0, 25);
     $('smsLog').innerHTML = log.length ? log.map(a =>
-      '<div style="padding:4px 0;border-bottom:1px solid var(--line)"><b>' + a.name + '</b> · ' + (a.speed == null ? '🏠 заехал в зону дома' : a.speed + ' км/ч (лимит ' + a.spd_limit + ')') + ' · ' +
+      '<div style="padding:4px 0;border-bottom:1px solid var(--line)"><b>' + a.name + '</b> · ' + (a.oil ? '🛢 масло: ' + (a.oil.left_km > 0 ? 'осталось ' + a.oil.left_km + ' км' : 'просрочено на ' + (-a.oil.left_km) + ' км') : a.speed == null ? '🏠 заехал в зону дома' : a.speed + ' км/ч (лимит ' + a.spd_limit + ')') + ' · ' +
       new Date(a.alert_time).toLocaleString('ru-RU', { timeZone:TZ_NAME }) +
       (a.result ? '<div style="color:' + (/ОШИБКА|нет телефона|не назначен/.test(a.result) ? 'var(--red)' : 'var(--mut)') + '">' + a.result + '</div>' : '') + '</div>').join('')
       : '<div style="color:var(--mut)">пока ничего не отправлялось</div>';
@@ -2499,7 +2514,8 @@ $('smsSave').onclick = async () => {
       spd_limit: Math.max(10, +$('smsLimit').value || 90), tolerance: Math.max(0, +$('smsTol').value || 0),
       cooldown_min: Math.max(1, +$('smsCool').value || 30), phones: $('smsPhones').value.trim(),
       notify_driver: $('smsToDriver').checked, notify_manager: $('smsToMgr').checked,
-      home_enabled: $('smsHomeOn').checked, work_from: $('smsWFrom').value || '09:00', work_to: $('smsWTo').value || '18:00', work_sat: $('smsSat').checked, work_sun: $('smsSun').checked }], 'resolution=merge-duplicates');
+      home_enabled: $('smsHomeOn').checked, work_from: $('smsWFrom').value || '09:00', work_to: $('smsWTo').value || '18:00', work_sat: $('smsSat').checked, work_sun: $('smsSun').checked,
+      oil_enabled: $('smsOilOn').checked, oil_remind_km: Math.max(100, +$('smsOilKm').value || 1000) }], 'resolution=merge-duplicates');
     SET.workFrom = $('smsWFrom').value || '09:00'; SET.workTo = $('smsWTo').value || '18:00';
     $('smsMsg').textContent = '✓ Сохранено';
   } catch(e){ $('smsMsg').textContent = 'Ошибка: ' + e.message; }
@@ -3963,10 +3979,12 @@ async function dashReport(){
         ? over.slice(0,5).map(x => '<div class="ditem"><span class="nm">' + x.name + '</span><span class="info" style="color:#b02a1e">+' + x.dl.toFixed(0) + ' л (+' + x.pct.toFixed(0) + '%)</span></div>').join('')
         : '<div class="dok">✓ перерасхода свыше 10% нет</div>');
 
+    html += '<div class="dcard" id="dashFiredCard" style="display:none"><h3 data-go="asg">⚠ Уволенные водители на машинах<span class="go2">открыть →</span></h3><div id="dashFiredBody" style="font-size:13px"></div></div>';
     html += '<div class="dcard" id="dashHomeCard"><h3 data-go="prox">🏠 Дома в рабочее время<span class="go2">открыть →</span></h3><div id="dashHomeBody" style="color:var(--mut);font-size:13px">проверяю…</div></div>';
     grid.innerHTML = html;
     hookDash();
     dashHome();
+    dashFired();
     $('dashProg').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU', { timeZone:TZ_NAME }).slice(0,5);
   } catch(e){
     grid.innerHTML = html;
@@ -3975,6 +3993,23 @@ async function dashReport(){
   }
 }
 
+async function dashFired(){
+  const box = $('dashFiredBody'); if(!box) return;
+  try {
+    const drs = await dbAll('drivers?select=*');
+    const fired = {}; drs.filter(d => d.status === 'уволен').forEach(d => fired[d.id] = d);
+    if(!Object.keys(fired).length) return;
+    const today = todayLocal();
+    const asgs = await dbAll('assignments?select=*&date_from=lte.' + today + '&order=date_from.desc');
+    const byCar = {};
+    asgs.filter(a => !a.date_to || a.date_to >= today).forEach(a => { if(!byCar[a.unit_id]) byCar[a.unit_id] = a; });
+    const hit = Object.values(byCar).filter(a => fired[a.driver_id]);
+    if(!hit.length) return;
+    $('dashFiredCard').style.display = 'block';
+    box.innerHTML = hit.map(a => '<div class="ditem"><span class="nm"><b class="carlink" onclick="openCarCard(' + a.unit_id + ')">' + carLabel(a.unit_id) + '</b></span><span class="info" style="color:#b02a1e">' + fired[a.driver_id].name + ' — УВОЛЕН</span></div>').join('') +
+      '<div style="font-size:11.5px;color:var(--mut);margin-top:6px">Назначьте на эти машины другого водителя.</div>';
+  } catch(e){}
+}
 let dashHomeCache = null;
 async function dashHome(force){
   const box = $('dashHomeBody'); if(!box) return;
@@ -5207,6 +5242,7 @@ function renderAsgAll(){
   renderCurrentAssignments();
   renderAsgHist();
 }
+function isFired(d){ return !!d && d.status === 'уволен'; }
 function driverName(id){ const d = asgDrivers.find(x => x.id === id); return d ? d.name : '—'; }
 function driverPhone(id){ const d = asgDrivers.find(x => x.id === id); return d ? (d.phone||'') : ''; }
 function carLabel(unitId){
@@ -5215,7 +5251,8 @@ function carLabel(unitId){
 }
 function renderDriversTable(){
   $('asgDriversBody').innerHTML = asgDrivers.map(d =>
-    '<tr><td>'+d.name+'</td><td>'+(d.phone||'—')+'</td>' +
+    '<tr'+(isFired(d)?' style="background:#fdecec"':'')+'><td>'+d.name+'</td><td>'+(d.phone||'—')+'</td>' +
+    '<td>'+(isFired(d) ? '<span class="vio">УВОЛЕН'+(d.fired_date?' · '+d.fired_date:'')+'</span>' : 'работает')+'</td>' +
     '<td><button class="dbtn" data-eid="'+d.id+'" data-act="edrv" style="padding:4px 10px;font-size:11px">✎</button> ' +
     '<button class="del-x" data-eid="'+d.id+'" data-act="ddrv">🗑</button></td></tr>'
   ).join('');
@@ -5242,8 +5279,12 @@ function renderCurrentAssignments(){
   const rows = Object.values(byCar);
   $('asgCurBody').innerHTML = rows.map(a =>
     '<tr><td><b class="carlink" onclick="openCarCard('+a.unit_id+')">'+carLabel(a.unit_id)+'</b></td>' +
-    '<td>'+driverName(a.driver_id)+'</td><td class="mono">'+a.date_from+'</td><td>'+(driverPhone(a.driver_id)||'—')+'</td></tr>'
+    '<td>'+driverName(a.driver_id)+(isFired(asgDrivers.find(x => x.id === a.driver_id)) ? ' <span class="vio">УВОЛЕН — заменить водителя</span>' : '')+'</td><td class="mono">'+a.date_from+'</td><td>'+(driverPhone(a.driver_id)||'—')+'</td></tr>'
   ).join('');
+  const firedOn = rows.filter(a => isFired(asgDrivers.find(x => x.id === a.driver_id)));
+  const fb = $('asgFiredBanner');
+  fb.style.display = firedOn.length ? 'block' : 'none';
+  fb.innerHTML = firedOn.length ? '⚠ <b>Уволенные водители назначены на машины:</b> ' + firedOn.map(a => carLabel(a.unit_id) + ' (' + driverName(a.driver_id) + ')').join(', ') + '. Назначьте другого водителя кнопкой «➕ Назначение».' : '';
   $('asgCurTable').style.display = rows.length ? 'table' : 'none';
   $('asgCurEmpty').style.display = rows.length ? 'none' : 'block';
 }
@@ -5280,6 +5321,9 @@ function openDriverModal(id){
   $('asgDriverName').value = d ? d.name : '';
   $('asgDriverPhone').value = d ? (d.phone||'') : '';
   $('asgDriverNote').value = d ? (d.note||'') : '';
+  $('asgDriverStatus').value = d && d.status === 'уволен' ? 'уволен' : 'работает';
+  $('asgDriverFired').value = d && d.fired_date ? d.fired_date : '';
+  $('asgDriverHr').value = d ? (d.hr_id||'') : '';
   $('asgDriverOverlay').style.display = 'flex';
 }
 $('asgDriverAddBtn').onclick = () => openDriverModal(null);
@@ -5288,7 +5332,10 @@ $('asgDriverOverlay').onclick = e => { if(e.target === $('asgDriverOverlay')) $(
 $('asgDriverSave').onclick = async () => {
   const name = $('asgDriverName').value.trim();
   if(!name){ alert('Укажи имя'); return; }
-  const row = { name, phone:$('asgDriverPhone').value.trim(), note:$('asgDriverNote').value.trim() };
+  const row = { name, phone:$('asgDriverPhone').value.trim(), note:$('asgDriverNote').value.trim(),
+    status: $('asgDriverStatus').value,
+    fired_date: $('asgDriverStatus').value === 'уволен' ? ($('asgDriverFired').value || todayLocal()) : null,
+    hr_id: $('asgDriverHr').value.trim() || null };
   try {
     if(asgDriverEditId != null) await db('PATCH', 'drivers?id=eq.' + asgDriverEditId, row);
     else await db('POST', 'drivers', [row]);
