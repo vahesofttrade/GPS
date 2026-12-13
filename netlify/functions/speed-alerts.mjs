@@ -104,7 +104,7 @@ export function normPhones(s){
 /* Каждые 2 минуты: берём у Wialon текущую скорость всех машин и, если она выше лимита,
    шлём SMS (не чаще одного раза за "cooldown" минут на машину). */
 
-export const config = { schedule: '*/2 * * * *' };
+export const config = { schedule: '*/5 4-15 * * *' };
 
 const HOST = () => process.env.WIALON_HOST || 'https://hst-api.wialon.com';
 async function wcall(svc, params, sid){
