@@ -108,7 +108,10 @@ export const config = { schedule: '0 * * * *' };
 
 const digits = s => String(s || '').replace(/\D/g, '');
 const tail = s => digits(s).slice(-8);                                  // 93767123 — без кода страны и нуля
-const normName = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const normName = s => String(s || '').toLowerCase().replace(/\u0565\u0582/g, '\u0587').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const shortName = s => { const t = normName(s).split(' ').filter(Boolean); return t.length >= 2 ? t[0] + ' ' + t[t.length-1] : ''; };
+function buildShort(people){ const m = {}; people.forEach(p => { const k = shortName(p.full_name); if(k) (m[k] = m[k] || []).push(p); }); return m; }
+function findShort(m, name){ const a = m[shortName(name)]; return a && a.length === 1 ? a[0] : null; }
 const FIRED_WORDS = (process.env.HR_FIRED_STATUSES || 'dismissed,fired,terminated,inactive,уволен,уволена,уволенный,уволенные,dismiss').split(',').map(x => x.trim().toLowerCase());
 
 export default async () => {
@@ -124,7 +127,7 @@ export default async () => {
   const people = await r.json();
 
   const today = new Date(Date.now() + 4*3600*1000).toISOString().slice(0,10);
-  const byTail = {}, byName = {};
+  const byTail = {}, byName = {}; const byShort = buildShort(people);
   people.forEach(p => {
     if(tail(p.phone).length === 8) byTail[tail(p.phone)] = p;
     if(normName(p.full_name)) byName[normName(p.full_name)] = p;
@@ -139,7 +142,7 @@ export default async () => {
   const newlyFired = [];
   let updated = 0, matched = 0;
   for(const d of drivers){
-    const p = (tail(d.phone).length === 8 && byTail[tail(d.phone)]) || byName[normName(d.name)];
+    const p = (tail(d.phone).length === 8 && byTail[tail(d.phone)]) || byName[normName(d.name)] || findShort(byShort, d.name);
     if(!p) continue;
     matched++;
     const fired = isFired(p);

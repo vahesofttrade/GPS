@@ -105,7 +105,10 @@ export function normPhones(s){
    Открыть в браузере:  https://ВАШ-САЙТ.netlify.app/.netlify/functions/hr-check?key=ВАШ_HR_SYNC_SECRET */
 const digits = s => String(s || '').replace(/\D/g, '');
 const tail = s => digits(s).slice(-8);
-const normName = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const normName = s => String(s || '').toLowerCase().replace(/\u0565\u0582/g, '\u0587').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const shortName = s => { const t = normName(s).split(' ').filter(Boolean); return t.length >= 2 ? t[0] + ' ' + t[t.length-1] : ''; };
+function buildShort(people){ const m = {}; people.forEach(p => { const k = shortName(p.full_name); if(k) (m[k] = m[k] || []).push(p); }); return m; }
+function findShort(m, name){ const a = m[shortName(name)]; return a && a.length === 1 ? a[0] : null; }
 const FIRED_WORDS = (process.env.HR_FIRED_STATUSES || 'dismissed,fired,terminated,inactive,уволен,уволена,уволенный,уволенные,dismiss').split(',').map(x => x.trim().toLowerCase());
 
 export default async (req) => {
@@ -125,7 +128,7 @@ export default async (req) => {
     const people = await r.json();
 
     const today = new Date(Date.now() + 4*3600*1000).toISOString().slice(0,10);
-    const byTail = {}, byName = {};
+    const byTail = {}, byName = {}; const byShort = buildShort(people);
     people.forEach(p => { if(tail(p.phone).length === 8) byTail[tail(p.phone)] = p; if(normName(p.full_name)) byName[normName(p.full_name)] = p; });
     const isFired = p => !!p && ((p.dismissal_date && p.dismissal_date <= today) || FIRED_WORDS.includes(String(p.status || '').toLowerCase()));
     const drivers = await sb('GET', 'drivers?select=*&limit=2000');
@@ -133,9 +136,9 @@ export default async (req) => {
     const matched = [], notFound = [];
     for(const d of drivers){
       const byPhone = tail(d.phone).length === 8 ? byTail[tail(d.phone)] : null;
-      const p = byPhone || byName[normName(d.name)];
+      const byFull = byName[normName(d.name)]; const p = byPhone || byFull || findShort(byShort, d.name);
       if(!p){ notFound.push(d.name); continue; }
-      matched.push({ driver:d.name, hr_name:p.full_name, match: byPhone ? 'по телефону' : 'по ФИО', hr_status:p.status, dismissal_date:p.dismissal_date,
+      matched.push({ driver:d.name, hr_name:p.full_name, match: byPhone ? 'по телефону' : byFull ? 'по ФИО' : 'по имени и фамилии (без отчества)', hr_status:p.status, dismissal_date:p.dismissal_date,
         будет_отмечен: isFired(p) ? 'УВОЛЕН' : 'работает', сейчас_у_нас: d.status || 'работает' });
     }
     const statuses = {}; people.forEach(p => { statuses[p.status] = (statuses[p.status] || 0) + 1; });
