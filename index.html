@@ -2213,7 +2213,7 @@ const SETUP_SQL = `create table if not exists cars (
   name text, brand text default '', plate text default '',
   fuel text default 'бензин',
   norm numeric default 10,
-  oil_interval int default 10000,
+  oil_interval int default 8000,
   oil_last_date date
 );
 create table if not exists fuelings (
@@ -2262,7 +2262,7 @@ async function loadCars(){
   const rows = await db('GET', 'cars?select=*');
   cars = {};
   rows.forEach(c => cars[c.unit_id] = c);
-  units.forEach(u => { if(!cars[u.id]) cars[u.id] = { unit_id:u.id, name:u.name, brand:'', plate:'', fuel:'бензин', norm:10, odo_value:null, odo_date:null, oil_interval:10000, oil_odo:null, oil_last_date:null, _new:true }; });
+  units.forEach(u => { if(!cars[u.id]) cars[u.id] = { unit_id:u.id, name:u.name, brand:'', plate:'', fuel:'бензин', norm:10, odo_value:null, odo_date:null, oil_interval:8000, oil_odo:null, oil_last_date:null, _new:true }; });
 }
 function showSetup(el){
   el.style.display = 'block';
@@ -2538,7 +2538,7 @@ function openOilEdit(id){
   $('oilEditTitle').textContent = '✎ Замена масла · ' + ((c.plate) || (g ? g.name : id));
   $('oilEditOdo').value = c.oil_odo ?? '';
   $('oilEditDate').value = c.oil_last_date || '';
-  $('oilEditInterval').value = c.oil_interval || 10000;
+  $('oilEditInterval').value = c.oil_interval || 8000;
   $('oilEditOverlay').style.display = 'flex';
 }
 $('oilEditClose').onclick = () => { $('oilEditOverlay').style.display = 'none'; };
@@ -2553,6 +2553,7 @@ $('oilEditSave').onclick = async () => {
       oil_odo: $('oilEditOdo').value === '' ? null : +$('oilEditOdo').value,
       oil_last_date: $('oilEditDate').value || null
     }], 'resolution=merge-duplicates');
+    if($('oilEditOdo').value !== '') await syncOilToMnt(oilEditId, +$('oilEditOdo').value, $('oilEditDate').value || todayLocal(), +$('oilEditInterval').value || null);
     $('oilEditOverlay').style.display = 'none';
     if($('oilView').style.display !== 'none') oilReport();
     if($('ccOverlay').style.display === 'flex') openCarCard(oilEditId);
@@ -2569,6 +2570,19 @@ $('oilEditDel').onclick = async () => {
     if($('ccOverlay').style.display === 'flex') openCarCard(oilEditId);
   } catch(e){ alert(e.message); }
 };
+/* замена масла → заодно обновляем регламент ТО «масло» этой машины (чтобы два списка не расходились) */
+async function syncOilToMnt(id, odo, dt, interval){
+  try {
+    const ms = await db('GET', 'maintenance?select=*&unit_id=eq.' + id);
+    for(const m of (ms||[])){
+      if(m.mtype === 'km' && /масл/i.test(m.title || '')){
+        const p = { last_odo: odo, last_date: dt };
+        if(interval) p.interval_km = interval;
+        await db('PATCH', 'maintenance?id=eq.' + m.id, p);
+      }
+    }
+  } catch(e){}
+}
 async function oilReport(){
   if(!dbReady()){ showSetup($('oSetup')); $('oEmpty').style.display='none'; return; }
   $('oProg').textContent = 'считаю…';
@@ -2621,6 +2635,8 @@ async function oilReport(){
         odo_value:c.odo_value, odo_date:c.odo_date, oil_interval:c.oil_interval,
         oil_odo: row && row.odoNow!==null ? Math.round(row.odoNow) : c.oil_odo,
         oil_last_date:todayLocal() }], 'resolution=merge-duplicates');
+      const newOdo = row && row.odoNow!==null ? Math.round(row.odoNow) : c.oil_odo;
+      if(newOdo != null) await syncOilToMnt(id, newOdo, todayLocal(), null);
       oilReport();
     });
     body.querySelectorAll('[data-oiledit]').forEach(b => b.onclick = () => openOilEdit(+b.dataset.oiledit));
@@ -3087,7 +3103,7 @@ function renderCm(){
       '<td><input class="c-norm" type="number" step="0.1" value="'+(c.norm||10)+'" style="min-width:70px"></td>' +
       '<td><input class="c-odo" type="number" step="1" value="'+(c.odo_value ?? '')+'" placeholder="с приборки" style="min-width:90px"></td>' +
       '<td><input class="c-odod" type="date" value="'+(c.odo_date||'')+'" style="min-width:120px"></td>' +
-      '<td><input class="c-oili" type="number" step="500" value="'+(c.oil_interval||10000)+'" style="min-width:80px"></td>' +
+      '<td><input class="c-oili" type="number" step="500" value="'+(c.oil_interval||8000)+'" style="min-width:80px"></td>' +
       '<td><input class="c-oilodo" type="number" step="1" value="'+(c.oil_odo ?? '')+'" placeholder="одометр при замене" style="min-width:90px"></td>' +
       '<td><input class="c-oild" type="date" value="'+(c.oil_last_date||'')+'" style="min-width:120px"></td>' +
       '<td style="white-space:nowrap">' +
@@ -3135,7 +3151,7 @@ $('fCarsBtn').onclick = async () => {
 };
 $('cmAdd').onclick = () => {
   const id = -Date.now();
-  cars[id] = { unit_id:id, name:'', brand:'', plate:'', fuel:'бензин', norm:10, odo_value:null, odo_date:null, oil_interval:10000, oil_odo:null, oil_last_date:null, is_manual:true, hidden:false, _new:true };
+  cars[id] = { unit_id:id, name:'', brand:'', plate:'', fuel:'бензин', norm:10, odo_value:null, odo_date:null, oil_interval:8000, oil_odo:null, oil_last_date:null, is_manual:true, hidden:false, _new:true };
   renderCm();
   const inp = $('cmBody').querySelector('tr[data-uid="'+id+'"] .c-name');
   if(inp) inp.focus();
