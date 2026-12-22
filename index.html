@@ -906,6 +906,7 @@
       <input type="date" id="cFrom"> — <input type="date" id="cTo">
       <button class="dbtn prime" id="cRun">Отчёт</button>
       <button class="dbtn" id="cCsv" style="display:none">⬇ Excel (CSV)</button>
+      <button class="dbtn" id="cDetPrint" style="display:none">🖨 Детализация по всем машинам</button>
       <span class="dprog" id="cProg"></span>
     </div>
     <div class="gbody">
@@ -913,7 +914,7 @@
       <table class="rep" id="cTable" style="display:none">
         <thead><tr>
           <th>Машина</th><th>Км за период</th><th>Топливо, л</th><th>Топливо, сумма</th>
-          <th>Ремонты (шт)</th><th>Ремонты, сумма</th><th>ИТОГО</th><th>Цена 1 км</th>
+          <th>Ремонты (шт)</th><th>Ремонты, сумма</th><th>ИТОГО</th><th>Цена 1 км</th><th></th>
         </tr></thead>
         <tbody id="cBody"></tbody>
       </table>
@@ -4114,7 +4115,7 @@ function hookDash(){
 $('dashRun').onclick = () => { dashHomeCache = null; dashReport(); };
 
 /* ================= СТОИМОСТЬ ВЛАДЕНИЯ ================= */
-let costRows = null, costPeriod = null;
+let costRows = null, costPeriod = null, costFrom = '', costTo = '', costFuels = [], costReqs = [];
 async function costReport(){
   if(!dbReady()){ showSetup($('cSetup')); $('cEmpty').style.display='none'; return; }
   const from = $('cFrom').value, to = $('cTo').value;
@@ -4157,7 +4158,7 @@ async function costReport(){
         perKm: km > 5 ? total / km : null });
     });
     rows.sort((a,b) => b.total - a.total);
-    costRows = rows; costPeriod = from + ' — ' + to;
+    costRows = rows; costPeriod = from + ' — ' + to; costFrom = from; costTo = to; costFuels = fuelsAll; costReqs = reqRows;
     const body = $('cBody'); body.innerHTML = '';
     const sum = { km:0, lt:0, fuelCost:0, repN:0, repCost:0, total:0 };
     rows.forEach(r => {
@@ -4171,7 +4172,8 @@ async function costReport(){
         '<td class="mono">' + (r.repN || '—') + '</td>' +
         '<td class="mono">' + (r.repCost ? r.repCost.toLocaleString('ru') : '—') + '</td>' +
         '<td class="mono"><b>' + (r.total ? ('<span class="carlink" onclick="openExpenseBreakdownById(' + r.id + ')" title="Расшифровка">' + r.total.toLocaleString('ru') + '</span>') : '—') + '</b></td>' +
-        '<td class="mono">' + (r.perKm !== null && r.total ? r.perKm.toFixed(1) : '—') + '</td>';
+        '<td class="mono">' + (r.perKm !== null && r.total ? r.perKm.toFixed(1) : '—') + '</td>' +
+        '<td><button class="dbtn" style="padding:4px 10px;font-size:11px;white-space:nowrap" onclick="openExpenseBreakdownById(' + r.id + ',\'' + costFrom + '\',\'' + costTo + '\')">Детализация</button></td>';
       body.appendChild(tr);
     });
     const trS = document.createElement('tr');
@@ -4184,14 +4186,49 @@ async function costReport(){
       '<td class="mono">' + sum.repN + '</td>' +
       '<td class="mono">' + sum.repCost.toLocaleString('ru') + '</td>' +
       '<td class="mono">' + sum.total.toLocaleString('ru') + '</td>' +
-      '<td class="mono">' + (sum.km > 5 ? (sum.total/sum.km).toFixed(1) : '—') + '</td>';
+      '<td class="mono">' + (sum.km > 5 ? (sum.total/sum.km).toFixed(1) : '—') + '</td><td></td>';
     body.appendChild(trS);
     $('cSetup').style.display = 'none'; $('cEmpty').style.display = 'none';
-    $('cTable').style.display = 'table'; $('cCsv').style.display = 'inline-block';
+    $('cTable').style.display = 'table'; $('cCsv').style.display = 'inline-block'; $('cDetPrint').style.display = 'inline-block';
     $('cProg').textContent = '';
   } catch(e){ $('cProg').textContent = '⚠ ' + e.message; }
 }
 $('cRun').onclick = costReport;
+$('cDetPrint').onclick = () => {
+  if(!costRows) return;
+  const inP = d => d >= costFrom && d <= costTo;
+  const esc = t => String(t == null ? '' : t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  let grand = 0, secs = '';
+  costRows.forEach(r => {
+    const rows = [];
+    costFuels.filter(f => f.unit_id === r.id && f.cost && inP(f.fdate)).forEach(f =>
+      rows.push({ d:f.fdate, type:'Топливо', desc:f.liters + ' ' + fuelUnit(r.id) + (f.full_tank ? ' (полный бак)' : ''), odo:f.odo, cost:+f.cost }));
+    costReqs.filter(q => q.unit_id === r.id && inP(q.done_date || q.rdate)).forEach(q =>
+      rows.push({ d:q.done_date || q.rdate, type:'Ремонт', desc:(Array.isArray(q.lines) && q.lines.join(', ')) || q.works || '—', odo:null, cost:+(q.cost||0) }));
+    if(!rows.length) return;
+    rows.sort((a,b) => a.d < b.d ? -1 : (a.d > b.d ? 1 : 0));
+    const tot = rows.reduce((s,x) => s + x.cost, 0); grand += tot;
+    secs += '<div class="car"><h2>' + esc(r.name) + '</h2><div class="sub">Км за период: ' + r.km.toFixed(0) + ' · топливо: ' + r.fuelCost.toLocaleString('ru') +
+      ' · ремонты: ' + r.repCost.toLocaleString('ru') + ' · <b>итого: ' + tot.toLocaleString('ru') + '</b>' + (r.perKm !== null ? ' · цена 1 км: ' + r.perKm.toFixed(1) : '') + '</div>' +
+      '<table><thead><tr><th>Дата</th><th>Тип</th><th>Описание</th><th class="n">Пробег</th><th class="n">Сумма</th></tr></thead><tbody>' +
+      rows.map(x => '<tr><td>' + x.d + '</td><td>' + x.type + '</td><td>' + esc(x.desc) + '</td><td class="n">' + (x.odo != null ? Math.round(x.odo).toLocaleString('ru') : '—') +
+        '</td><td class="n">' + x.cost.toLocaleString('ru') + '</td></tr>').join('') +
+      '<tr class="t"><td colspan="4">Итого по машине</td><td class="n">' + tot.toLocaleString('ru') + '</td></tr></tbody></table></div>';
+  });
+  if(!secs){ alert('За выбранный период расходов нет'); return; }
+  const w = window.open('', '_blank');
+  w.document.write('<html><head><meta charset="utf-8"><title>Затраты — детализация</title><style>' +
+    'body{font-family:Arial,"Noto Sans Armenian",sans-serif;margin:24px;color:#000;font-size:12px}' +
+    'h1{font-size:17px;margin:0 0 4px}h2{font-size:14px;margin:0 0 2px}.sub{color:#444;font-size:11px;margin-bottom:6px}' +
+    '.car{margin-bottom:20px;page-break-inside:avoid}table{border-collapse:collapse;width:100%}' +
+    'th{background:#f0f0f0;text-align:left;padding:5px 8px;border:1px solid #999;font-size:10px;text-transform:uppercase}' +
+    'td{padding:4px 8px;border:1px solid #ccc}.n{text-align:right;white-space:nowrap}tr.t td{font-weight:bold;background:#f7f7f7}' +
+    '.grand{margin-top:8px;font-size:14px;font-weight:bold;text-align:right}@media print{.noprint{display:none}}</style></head><body>' +
+    '<button class="noprint" style="padding:9px 22px;font-size:14px;margin-bottom:14px" onclick="window.print()">🖨 Печать / сохранить в PDF</button>' +
+    '<h1>Затраты по машинам — детализация</h1><div class="sub">Период: ' + costFrom + ' — ' + costTo + ' · сформировано ' + new Date().toLocaleString('ru-RU', { timeZone:TZ_NAME }) + '</div>' +
+    secs + '<div class="grand">ВСЕГО за период: ' + grand.toLocaleString('ru') + '</div></body></html>');
+  w.document.close();
+};
 $('cCsv').onclick = () => {
   if(!costRows) return;
   let csv = '\uFEFFМашина;Км;Топливо л;Топливо сумма;Ремонтов;Ремонты сумма;Итого;Цена км\n';
@@ -4486,7 +4523,9 @@ function renderExRows(){
     '<button class="del-x" data-i="' + i + '" data-act="del" title="Удалить">🗑</button></td></tr>').join('');
   $('exBody').innerHTML = rows.length
     ? '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="color:var(--mut);text-align:left;border-bottom:1px solid var(--line)"><th style="padding:4px 6px">Дата</th><th style="padding:4px 6px">Тип</th><th style="padding:4px 6px">Описание</th><th style="padding:4px 6px;text-align:right">Пробег на тот момент</th><th style="padding:4px 6px;text-align:right">Сумма</th><th></th></tr></thead><tbody>' + trs + '</tbody></table>' +
-      '<div style="margin-top:10px;text-align:right;font-size:13px"><b>Итого: ' + total.toLocaleString('ru') + '</b></div>'
+      '<div style="margin-top:10px;text-align:right;font-size:13px;color:var(--dim)">Топливо: ' + rows.filter(r => r.source === 'fuel').reduce((s,r) => s + r.cost, 0).toLocaleString('ru') +
+      ' · Ремонты: ' + rows.filter(r => r.source !== 'fuel').reduce((s,r) => s + r.cost, 0).toLocaleString('ru') + '</div>' +
+      '<div style="margin-top:4px;text-align:right;font-size:13px"><b>Итого: ' + total.toLocaleString('ru') + '</b></div>'
     : '<div style="color:var(--mut);padding:20px;text-align:center">Расходов за выбранный период нет</div>';
   $('exBody').querySelectorAll('.del-x').forEach(b => {
     b.onclick = () => {
@@ -4532,8 +4571,10 @@ function openExpenseBreakdown(id, c, g, odoEntries, mil, fuels, reqR){
   renderExRows();
   $('exOverlay').style.display = 'flex';
 }
-async function openExpenseBreakdownById(id){
+async function openExpenseBreakdownById(id, pFrom, pTo){
   if(!dbReady()) return;
+  // при повторном открытии той же машины (после правки записи) сохраняем выбранный период
+  if(pFrom === undefined && $('exOverlay').style.display === 'flex' && exCarId === id){ pFrom = $('exFrom').value; pTo = $('exTo').value; }
   await loadCars();
   const c = cars[id] || {};
   const g = garageUnits().find(x => x.id === id) || { id, name: c.name || ('#' + id), manual: !!c.is_manual };
@@ -4546,6 +4587,7 @@ async function openExpenseBreakdownById(id){
   if(c.odo_value != null && c.odo_date) odoEntries.push({ d:c.odo_date, o:+c.odo_value, src:'карточка' });
   odoEntries.sort((a,b) => a.d < b.d ? -1 : 1);
   openExpenseBreakdown(id, c, g, odoEntries, mil, fuels, reqR);
+  if(pFrom || pTo){ $('exFrom').value = pFrom || ''; $('exTo').value = pTo || ''; renderExRows(); }
 }
 $('exClose').onclick = () => { $('exOverlay').style.display = 'none'; };
 $('exOverlay').onclick = e => { if(e.target === $('exOverlay')) $('exOverlay').style.display = 'none'; };
