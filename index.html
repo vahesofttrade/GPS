@@ -868,6 +868,17 @@
         <option value="отклонена">Отклонённые</option>
       </select>
       <select id="rqCar"><option value="all">Все машины</option></select>
+      <select id="rqPeriod" title="Период по дате заявки">
+        <option value="all">Все даты</option>
+        <option value="today">Сегодня</option>
+        <option value="yday">Вчера</option>
+        <option value="7">Последние 7 дней</option>
+        <option value="30">Последние 30 дней</option>
+        <option value="month">Этот месяц</option>
+        <option value="pmonth">Прошлый месяц</option>
+        <option value="custom">Свой период…</option>
+      </select>
+      <span id="rqDates" style="display:none;align-items:center;gap:4px;font-size:12px;color:var(--dim)">с <input type="date" id="rqFrom" class="inp" style="width:auto;padding:6px 8px"> по <input type="date" id="rqTo" class="inp" style="width:auto;padding:6px 8px"></span>
       <select class="sortsel" id="rqSort">
         <option value="date">Сорт: по дате</option>
         <option value="car">по машине</option>
@@ -3585,11 +3596,29 @@ async function reqReport(){
   } catch(e){ $('rqProg').textContent = '⚠ ' + e.message; }
 }
 
+/* период по дате заявки (даты — по Еревану) */
+function rqRange(){
+  const p = $('rqPeriod').value;
+  const shift = (str, n) => { const [y,m,d] = str.split('-').map(Number); return new Date(Date.UTC(y, m-1, d+n)).toISOString().slice(0,10); };
+  const t = todayLocal();
+  if(p === 'today') return { from:t, to:t };
+  if(p === 'yday'){ const y = shift(t,-1); return { from:y, to:y }; }
+  if(p === '7') return { from:shift(t,-6), to:t };
+  if(p === '30') return { from:shift(t,-29), to:t };
+  if(p === 'month') return { from:t.slice(0,8) + '01', to:t };
+  if(p === 'pmonth'){
+    const first = t.slice(0,8) + '01', last = shift(first,-1);
+    return { from:last.slice(0,8) + '01', to:last };
+  }
+  if(p === 'custom') return { from:$('rqFrom').value || '', to:$('rqTo').value || '' };
+  return { from:'', to:'' };
+}
 function reqsFiltered(){
-  const stF = $('rqStatus').value, carF = $('rqCar').value, sort = $('rqSort').value;
+  const stF = $('rqStatus').value, carF = $('rqCar').value, sort = $('rqSort').value, dF = rqRange();
   let list = reqs.filter(r =>
     (stF === 'все' || (stF === 'active' ? (r.status === 'новая' || r.status === 'в работе') : r.status === stF)) &&
-    (carF === 'all' || String(r.unit_id) === carF)
+    (carF === 'all' || String(r.unit_id) === carF) &&
+    (!dF.from || (r.rdate || '') >= dF.from) && (!dF.to || (r.rdate || '') <= dF.to)
   );
   const ord = { 'новая':0, 'в работе':1, 'завершена':2, 'отклонена':3 };
   const cmp = {
@@ -3644,6 +3673,8 @@ function updateRqSel(){
   $('rqSelCnt').textContent = n ? 'выбрано: ' + n : '';
 }
 $('rqSort').onchange = renderReqs;
+$('rqPeriod').onchange = () => { $('rqDates').style.display = $('rqPeriod').value === 'custom' ? 'inline-flex' : 'none'; renderReqs(); };
+$('rqFrom').onchange = $('rqTo').onchange = renderReqs;
 $('rqDeleteSel').onclick = async () => {
   const sel = selectedIds($('rqList')).map(Number);
   if(!sel.length){ alert('Отметь галочками заявки, которые хочешь удалить (обычно — старые завершённые/отклонённые).'); return; }
@@ -3667,7 +3698,7 @@ $('rqPrint').onclick = () => {
   if(!list.length){ alert('Нет заявок для печати'); return; }
   const total = list.filter(r => r.status === 'завершена').reduce((s,r) => s + +(r.cost||0), 0);
   printTable({
-    title: 'Заявки на ремонт / ТО',
+    title: 'Заявки на ремонт / ТО' + (() => { const d = rqRange(); return (d.from || d.to) ? ' · ' + (d.from || '…') + ' — ' + (d.to || '…') : ''; })(),
     selectedOnly,
     columns: [{h:'№'},{h:'Дата'},{h:'Машина'},{h:'Отправитель'},{h:'Проблема'},{h:'Статус'},{h:'Сумма',num:true}],
     rows: list.map(r => {
