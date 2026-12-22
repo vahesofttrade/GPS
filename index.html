@@ -1907,6 +1907,39 @@ let lastRows = null, lastDate = null, dRunning = false;
 
 function hm(ts){ const d = yerDate(ts); return String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0'); }
 function durTxt(sec){ return Math.floor(sec/3600)+'ч '+Math.floor(sec%3600/60)+'м'; }
+/* ---- топливо из бака предприятия ----
+   Заправка своим дизелем записывается с суммой 0. Её стоимость считаем по средневзвешенной цене
+   поставок в бак (сумма поставок ÷ литры поставок) на дату заправки. */
+let ownFuel = { has:false, deliv:[], issued:new Set(), at:0 };
+async function loadOwnFuel(){
+  if(Date.now() - ownFuel.at < 60000) return;
+  try {
+    const tanks = await dbAll('fuel_tanks?select=id&limit=1');
+    if(!tanks.length){ ownFuel = { has:false, deliv:[], issued:new Set(), at:Date.now() }; return; }
+    const log = await dbAll('fuel_tank_log?select=*&tank_id=eq.' + tanks[0].id + '&order=date.asc,id.asc');
+    ownFuel = {
+      has:true, at:Date.now(),
+      deliv: log.filter(r => r.type === 'delivery' && +r.cost > 0 && +r.volume > 0).map(r => ({ d:r.date, v:+r.volume, c:+r.cost })),
+      issued: new Set(log.filter(r => r.type === 'issue' && r.fueling_id != null).map(r => r.fueling_id))
+    };
+  } catch(e){ ownFuel = { has:false, deliv:[], issued:new Set(), at:Date.now() }; }
+}
+function ownPriceAt(date){
+  let d = ownFuel.deliv.filter(x => x.d <= date);
+  if(!d.length) d = ownFuel.deliv;
+  const v = d.reduce((s,x) => s + x.v, 0);
+  return v > 0 ? d.reduce((s,x) => s + x.c, 0) / v : 0;
+}
+/* оценка стоимости заправки из своего бака (0, если это не она или нет цен поставок) */
+function ownFuelCost(f){
+  if(!ownFuel.has || +f.cost > 0) return 0;
+  const car = cars[f.unit_id] || {};
+  if(!ownFuel.issued.has(f.id) && String(car.fuel || '').toLowerCase().indexOf('дизел') !== 0) return 0;
+  return (+f.liters || 0) * ownPriceAt(f.fdate);
+}
+function fuelCostEff(f){ return +f.cost > 0 ? +f.cost : ownFuelCost(f); }
+function isOwnFuel(f){ return !(+f.cost > 0) && ownFuelCost(f) > 0; }
+
 function fuelUnit(carId){ return (cars[carId] && cars[carId].fuel === 'электро') ? 'кВт·ч' : 'л'; }
 function timeToMin(t){ const [h,m] = t.split(':').map(Number); return h*60+m; }
 function tsToMin(ts){ const d = yerDate(ts); return d.getUTCHours()*60+d.getUTCMinutes(); }
@@ -2383,7 +2416,7 @@ async function fuelReport(){
   if(!from || !to) return;
   $('fProg').textContent = 'считаю…';
   try {
-    await loadCars();
+    await loadCars(); await loadOwnFuel();
     const [mil, fuelsAll] = await Promise.all([
       dbAll('mileage_days?select=*&mdate=lte.'+to),
       dbAll('fuelings?select=*&fdate=lte.'+to+'&order=fdate.asc,id.asc')
@@ -2392,7 +2425,7 @@ async function fuelReport(){
     const odoAll = fuelsAll.filter(r => r.odo != null);
     const kmBy = {}, ltBy = {}, costBy = {};
     mil.forEach(r => { if(r.mdate >= from) kmBy[r.unit_id] = (kmBy[r.unit_id]||0) + +r.km; });
-    fuels.forEach(r => { ltBy[r.unit_id] = (ltBy[r.unit_id]||0) + +r.liters; costBy[r.unit_id] = (costBy[r.unit_id]||0) + +(r.cost||0); });
+    fuels.forEach(r => { ltBy[r.unit_id] = (ltBy[r.unit_id]||0) + +r.liters; costBy[r.unit_id] = (costBy[r.unit_id]||0) + fuelCostEff(r); });
     // машины без GPS: км за период по введённым одометрам
     garageUnits().filter(g => g.manual).forEach(g => {
       const os = odoAll.filter(r => r.unit_id === g.id).map(r => ({ d:r.fdate, o:+r.odo }));
@@ -3248,9 +3281,9 @@ function printFuelPdf(from, to, summary, detail){
     const c = cars[r.unit_id] || {};
     return [r.fdate, (c.plate || (g?g.name:r.unit_id)), (+r.liters).toFixed(1) + ' ' + fuelUnit(r.unit_id),
       r.odo != null ? Math.round(+r.odo).toLocaleString('ru') + ' км' : '—',
-      r.full_tank ? '✓' : '', r.cost ? (+r.cost).toFixed(0) : '—', r.comment || ''];
+      r.full_tank ? '✓' : '', fuelCostEff(r) ? fuelCostEff(r).toFixed(0) + (isOwnFuel(r) ? ' (свой бак)' : '') : '—', r.comment || ''];
   });
-  const detTotalCost = detail.reduce((s,r) => s + +(r.cost||0), 0);
+  const detTotalCost = detail.reduce((s,r) => s + fuelCostEff(r), 0);
   const detTotalL = detail.reduce((s,r) => s + +r.liters, 0);
 
   const w = window.open('', '_blank');
@@ -4122,7 +4155,7 @@ async function costReport(){
   if(!from || !to) return;
   $('cProg').textContent = 'считаю…';
   try {
-    await loadCars();
+    await loadCars(); await loadOwnFuel();
     const [mil, fuelsAll, reqRows] = await Promise.all([
       dbAll('mileage_days?select=*&mdate=lte.' + to),
       dbAll('fuelings?select=*&fdate=lte.' + to + '&order=fdate.asc,id.asc'),
@@ -4149,18 +4182,19 @@ async function costReport(){
       // топливо
       const fs = fuelsAll.filter(r => r.unit_id === g.id && r.fdate >= from);
       const lt = fs.reduce((s,r) => s + +r.liters, 0);
-      const fuelCost = fs.reduce((s,r) => s + +(r.cost||0), 0);
+      const fuelCost = fs.reduce((s,r) => s + fuelCostEff(r), 0);
+      const ownCost = fs.reduce((s,r) => s + ownFuelCost(r), 0);
       // ремонты (по дате завершения, при её отсутствии — по дате заявки)
       const reps = reqRows.filter(r => r.unit_id === g.id && ((r.done_date||r.rdate) >= from) && ((r.done_date||r.rdate) <= to));
       const repCost = reps.reduce((s,r) => s + +(r.cost||0), 0);
       const total = fuelCost + repCost;
-      rows.push({ id: g.id, name: (c.plate || g.name), km, lt, fuelCost, repN: reps.length, repCost, total,
+      rows.push({ id: g.id, name: (c.plate || g.name), km, lt, fuelCost, ownCost, repN: reps.length, repCost, total,
         perKm: km > 5 ? total / km : null });
     });
     rows.sort((a,b) => b.total - a.total);
     costRows = rows; costPeriod = from + ' — ' + to; costFrom = from; costTo = to; costFuels = fuelsAll; costReqs = reqRows;
     const body = $('cBody'); body.innerHTML = '';
-    const sum = { km:0, lt:0, fuelCost:0, repN:0, repCost:0, total:0 };
+    const sum = { km:0, lt:0, fuelCost:0, ownCost:0, repN:0, repCost:0, total:0 };
     rows.forEach(r => {
       Object.keys(sum).forEach(k => sum[k] += r[k]);
       const tr = document.createElement('tr');
@@ -4168,10 +4202,10 @@ async function costReport(){
         '<td><b class="carlink" onclick="openCarCard(' + r.id + ')">' + r.name + '</b></td>' +
         '<td class="mono">' + r.km.toFixed(0) + '</td>' +
         '<td class="mono">' + r.lt.toFixed(1) + '</td>' +
-        '<td class="mono">' + (r.fuelCost ? r.fuelCost.toLocaleString('ru') : '—') + '</td>' +
+        '<td class="mono">' + (r.fuelCost ? Math.round(r.fuelCost).toLocaleString('ru') + (r.ownCost ? '<div style="font-size:10px;color:var(--mut)" title="Заправки из бака предприятия, по средней цене поставок">в т.ч. свой бак ' + Math.round(r.ownCost).toLocaleString('ru') + '</div>' : '') : '—') + '</td>' +
         '<td class="mono">' + (r.repN || '—') + '</td>' +
         '<td class="mono">' + (r.repCost ? r.repCost.toLocaleString('ru') : '—') + '</td>' +
-        '<td class="mono"><b>' + (r.total ? ('<span class="carlink" onclick="openExpenseBreakdownById(' + r.id + ')" title="Расшифровка">' + r.total.toLocaleString('ru') + '</span>') : '—') + '</b></td>' +
+        '<td class="mono"><b>' + (r.total ? ('<span class="carlink" onclick="openExpenseBreakdownById(' + r.id + ')" title="Расшифровка">' + Math.round(r.total).toLocaleString('ru') + '</span>') : '—') + '</b></td>' +
         '<td class="mono">' + (r.perKm !== null && r.total ? r.perKm.toFixed(1) : '—') + '</td>' +
         '<td><button class="dbtn" style="padding:4px 10px;font-size:11px;white-space:nowrap" onclick="openExpenseBreakdownById(' + r.id + ',\'' + costFrom + '\',\'' + costTo + '\')">Детализация</button></td>';
       body.appendChild(tr);
@@ -4182,10 +4216,10 @@ async function costReport(){
       '<td>💰 ИТОГО</td>' +
       '<td class="mono">' + sum.km.toFixed(0) + '</td>' +
       '<td class="mono">' + sum.lt.toFixed(1) + '</td>' +
-      '<td class="mono">' + sum.fuelCost.toLocaleString('ru') + '</td>' +
+      '<td class="mono">' + Math.round(sum.fuelCost).toLocaleString('ru') + (sum.ownCost ? '<div style="font-size:10px;font-weight:400;color:var(--mut)">в т.ч. свой бак ' + Math.round(sum.ownCost).toLocaleString('ru') + '</div>' : '') + '</td>' +
       '<td class="mono">' + sum.repN + '</td>' +
       '<td class="mono">' + sum.repCost.toLocaleString('ru') + '</td>' +
-      '<td class="mono">' + sum.total.toLocaleString('ru') + '</td>' +
+      '<td class="mono">' + Math.round(sum.total).toLocaleString('ru') + '</td>' +
       '<td class="mono">' + (sum.km > 5 ? (sum.total/sum.km).toFixed(1) : '—') + '</td><td></td>';
     body.appendChild(trS);
     $('cSetup').style.display = 'none'; $('cEmpty').style.display = 'none';
@@ -4201,19 +4235,19 @@ $('cDetPrint').onclick = () => {
   let grand = 0, secs = '';
   costRows.forEach(r => {
     const rows = [];
-    costFuels.filter(f => f.unit_id === r.id && f.cost && inP(f.fdate)).forEach(f =>
-      rows.push({ d:f.fdate, type:'Топливо', desc:f.liters + ' ' + fuelUnit(r.id) + (f.full_tank ? ' (полный бак)' : ''), odo:f.odo, cost:+f.cost }));
+    costFuels.filter(f => f.unit_id === r.id && fuelCostEff(f) > 0 && inP(f.fdate)).forEach(f =>
+      rows.push({ d:f.fdate, type:'Топливо', desc:f.liters + ' ' + fuelUnit(r.id) + (f.full_tank ? ' (полный бак)' : '') + (isOwnFuel(f) ? ' · свой бак, ' + ownPriceAt(f.fdate).toFixed(0) + ' за ед.' : ''), odo:f.odo, cost:fuelCostEff(f) }));
     costReqs.filter(q => q.unit_id === r.id && inP(q.done_date || q.rdate)).forEach(q =>
       rows.push({ d:q.done_date || q.rdate, type:'Ремонт', desc:(Array.isArray(q.lines) && q.lines.join(', ')) || q.works || '—', odo:null, cost:+(q.cost||0) }));
     if(!rows.length) return;
     rows.sort((a,b) => a.d < b.d ? -1 : (a.d > b.d ? 1 : 0));
     const tot = rows.reduce((s,x) => s + x.cost, 0); grand += tot;
-    secs += '<div class="car"><h2>' + esc(r.name) + '</h2><div class="sub">Км за период: ' + r.km.toFixed(0) + ' · топливо: ' + r.fuelCost.toLocaleString('ru') +
-      ' · ремонты: ' + r.repCost.toLocaleString('ru') + ' · <b>итого: ' + tot.toLocaleString('ru') + '</b>' + (r.perKm !== null ? ' · цена 1 км: ' + r.perKm.toFixed(1) : '') + '</div>' +
+    secs += '<div class="car"><h2>' + esc(r.name) + '</h2><div class="sub">Км за период: ' + r.km.toFixed(0) + ' · топливо: ' + Math.round(r.fuelCost).toLocaleString('ru') +
+      ' · ремонты: ' + r.repCost.toLocaleString('ru') + ' · <b>итого: ' + Math.round(tot).toLocaleString('ru') + '</b>' + (r.perKm !== null ? ' · цена 1 км: ' + r.perKm.toFixed(1) : '') + '</div>' +
       '<table><thead><tr><th>Дата</th><th>Тип</th><th>Описание</th><th class="n">Пробег</th><th class="n">Сумма</th></tr></thead><tbody>' +
       rows.map(x => '<tr><td>' + x.d + '</td><td>' + x.type + '</td><td>' + esc(x.desc) + '</td><td class="n">' + (x.odo != null ? Math.round(x.odo).toLocaleString('ru') : '—') +
-        '</td><td class="n">' + x.cost.toLocaleString('ru') + '</td></tr>').join('') +
-      '<tr class="t"><td colspan="4">Итого по машине</td><td class="n">' + tot.toLocaleString('ru') + '</td></tr></tbody></table></div>';
+        '</td><td class="n">' + Math.round(x.cost).toLocaleString('ru') + '</td></tr>').join('') +
+      '<tr class="t"><td colspan="4">Итого по машине</td><td class="n">' + Math.round(tot).toLocaleString('ru') + '</td></tr></tbody></table></div>';
   });
   if(!secs){ alert('За выбранный период расходов нет'); return; }
   const w = window.open('', '_blank');
@@ -4226,14 +4260,14 @@ $('cDetPrint').onclick = () => {
     '.grand{margin-top:8px;font-size:14px;font-weight:bold;text-align:right}@media print{.noprint{display:none}}</style></head><body>' +
     '<button class="noprint" style="padding:9px 22px;font-size:14px;margin-bottom:14px" onclick="window.print()">🖨 Печать / сохранить в PDF</button>' +
     '<h1>Затраты по машинам — детализация</h1><div class="sub">Период: ' + costFrom + ' — ' + costTo + ' · сформировано ' + new Date().toLocaleString('ru-RU', { timeZone:TZ_NAME }) + '</div>' +
-    secs + '<div class="grand">ВСЕГО за период: ' + grand.toLocaleString('ru') + '</div></body></html>');
+    secs + '<div class="grand">ВСЕГО за период: ' + Math.round(grand).toLocaleString('ru') + '</div></body></html>');
   w.document.close();
 };
 $('cCsv').onclick = () => {
   if(!costRows) return;
   let csv = '\uFEFFМашина;Км;Топливо л;Топливо сумма;Ремонтов;Ремонты сумма;Итого;Цена км\n';
   costRows.forEach(r => {
-    csv += [r.name, r.km.toFixed(0), r.lt.toFixed(1).replace('.',','), r.fuelCost, r.repN, r.repCost, r.total,
+    csv += [r.name, r.km.toFixed(0), r.lt.toFixed(1).replace('.',','), Math.round(r.fuelCost), r.repN, r.repCost, Math.round(r.total),
       r.perKm !== null ? r.perKm.toFixed(1).replace('.',',') : ''].join(';') + '\n';
   });
   const a = document.createElement('a');
@@ -4420,7 +4454,7 @@ async function openCarCard(id){
   $('ccBody').innerHTML = '<div style="color:var(--mut)">загрузка…</div>';
   $('ccOverlay').style.display = 'flex';
   try {
-    await loadCars();
+    await loadCars(); await loadOwnFuel();
     const c = cars[id] || {};
     const g = garageUnits().find(x => x.id === id) || { id, name: c.name || ('#' + id), manual: !!c.is_manual };
     $('ccTitle').textContent = '🚗 ' + (c.plate || g.name) + (c.brand ? ' · ' + c.brand : '');
@@ -4445,7 +4479,7 @@ async function openCarCard(id){
     const oilLeft = (since !== null && c.oil_interval) ? Math.round(c.oil_interval - since) : null;
     const kmM = mil.filter(r => r.mdate >= monthFrom).reduce((s,r) => s + +r.km, 0);
     const fM = fuels.filter(r => r.fdate >= monthFrom);
-    const ltM = fM.reduce((s,r) => s + +r.liters, 0), fcM = fM.reduce((s,r) => s + +(r.cost||0), 0);
+    const ltM = fM.reduce((s,r) => s + +r.liters, 0), fcM = fM.reduce((s,r) => s + fuelCostEff(r), 0);
     const repM = reqR.filter(r => r.status === 'завершена' && (r.done_date||r.rdate) >= monthFrom).reduce((s,r) => s + +(r.cost||0), 0);
     const act = reqR.filter(r => r.status === 'новая' || r.status === 'в работе');
     const seenD = {}, docL = [];
@@ -4552,9 +4586,9 @@ function editExpenseRow(row){
 function openExpenseBreakdown(id, c, g, odoEntries, mil, fuels, reqR){
   const rows = [];
   fuels.forEach(r => {
-    if(!r.cost) return;
+    const eff = fuelCostEff(r); if(!eff) return;
     const odo = r.odo != null ? +r.odo : odoAtDate(r.fdate, odoEntries, mil, g.manual);
-    rows.push({ id:r.id, source:'fuel', d:r.fdate, type:'⛽ Топливо', desc:r.liters + ' ' + fuelUnit(id) + (r.full_tank ? ' (полный бак)' : ''), odo, cost:+r.cost, raw:r });
+    rows.push({ id:r.id, source:'fuel', d:r.fdate, type:'⛽ Топливо', desc:r.liters + ' ' + fuelUnit(id) + (r.full_tank ? ' (полный бак)' : '') + (isOwnFuel(r) ? ' · свой бак, ~' + ownPriceAt(r.fdate).toFixed(0) + ' за ' + fuelUnit(id) : ''), odo, cost:eff, raw:r });
   });
   reqR.filter(r => r.status === 'завершена').forEach(r => {
     const d = r.done_date || r.rdate;
@@ -4575,7 +4609,7 @@ async function openExpenseBreakdownById(id, pFrom, pTo){
   if(!dbReady()) return;
   // при повторном открытии той же машины (после правки записи) сохраняем выбранный период
   if(pFrom === undefined && $('exOverlay').style.display === 'flex' && exCarId === id){ pFrom = $('exFrom').value; pTo = $('exTo').value; }
-  await loadCars();
+  await loadCars(); await loadOwnFuel();
   const c = cars[id] || {};
   const g = garageUnits().find(x => x.id === id) || { id, name: c.name || ('#' + id), manual: !!c.is_manual };
   const [mil, fuels, reqR] = await Promise.all([
